@@ -13,4 +13,11 @@ if (!hasBuffer()) {
 export { ProtoMessage, ProtoField } from './ProtoMessage';
 export type { ScalarType } from './ScalarType';
 export type { ProtoModel, InferProtoModel, InferProtoModelInput } from './ProtoMessage';
-export type { ProtoSpec, InferProtoSpec, InferProtoSpecInput, ScalarTypeToTsType } from './ProtoSpec';
+export type {
+    ProtoMapFieldType,
+    ProtoMapKeyType,
+    ProtoSpec,
+    InferProtoSpec,
+    InferProtoSpecInput,
+    ScalarTypeToTsType,
+} from './ProtoSpec';

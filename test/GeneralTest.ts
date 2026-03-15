@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { ProtoField, ProtoMessage } from '../src';
 
 const TestMessage = ProtoMessage.of({
@@ -32,7 +33,44 @@ const encoded = TestMessage.encode({
     repeatedPackedField: [1, 2, 3],
     repeatedNotPackedField: [4, 5, 6],
 });
-console.log(encoded.toString('hex'));
+
+assert.equal(
+    encoded.toString('hex'),
+    '08011502000000180120012a0474657374320208013a0208013a0208024203010203480448054806'
+);
 
 const decoded = TestMessage.decode(encoded);
-console.log(decoded);
+assert.deepEqual(decoded, {
+    uint32Field: 1,
+    fixed32Field: 2,
+    sint32Field: -1,
+    boolField: true,
+    stringField: 'test',
+    nestedMessageField: { nestedField: 1 },
+    repeatedMessageField: [
+        { nestedField: 1 },
+        { nestedField: 2 },
+    ],
+    repeatedPackedField: [1, 2, 3],
+    repeatedNotPackedField: [4, 5, 6],
+});
+
+const decodedDefault = TestMessage.decode(Buffer.alloc(0));
+assert.deepEqual(decodedDefault, {
+    uint32Field: 0,
+    fixed32Field: 0,
+    sint32Field: 0,
+    boolField: false,
+    stringField: '',
+    nestedMessageField: {
+        nestedField: 0,
+    },
+    repeatedMessageField: [],
+    repeatedPackedField: [],
+    repeatedNotPackedField: [],
+});
+
+const encodedWithDefaults = TestMessage.encode({});
+assert.equal(encodedWithDefaults.toString('hex'), '');
+
+console.log('General tests passed');

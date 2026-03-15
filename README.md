@@ -25,6 +25,7 @@ const TestMessage = ProtoMessage.of({
     }, 'repeated'),
     repeatedPackedField: ProtoField(8, 'uint32', 'repeated'),
     repeatedNotPackedField: ProtoField(9, 'uint32', 'repeated', { packed: false }),
+    mappedField: ProtoField(10, ['uint32', 'string']),
 });
 ```
 
@@ -48,6 +49,10 @@ const encoded = TestMessage.encode({
     ],
     repeatedPackedField: [1, 2, 3],
     repeatedNotPackedField: [4, 5, 6],
+    mappedField: new Map([
+        [1, 'one'],
+        [2, 'two'],
+    ]),
 });
 
 // The decoded message also has the correct type
@@ -55,6 +60,28 @@ const decoded = TestMessage.decode(encoded);
 ```
 
 Note that all fields are not required when you pass an object to `encode`. If a non-optional field is not provided, it will be encoded as the default value (zero / empty string / false) of the field type.
+
+### Map fields
+
+You can declare protobuf map fields by passing a tuple to `ProtoField`:
+
+```typescript
+const TestMessage = ProtoMessage.of({
+    idToName: ProtoField(1, ['uint32', 'string']),
+});
+
+const encoded = TestMessage.encode({
+    idToName: new Map([
+        [1, 'Alice'],
+        [2, 'Bob'],
+    ]),
+});
+
+const decoded = TestMessage.decode(encoded);
+// decoded.idToName is Map<number, string>
+```
+
+The first element of the tuple is the key type and must be a protobuf-compatible scalar map key type (`int32`, `uint32`, `int64`, `uint64`, `fixed32`, `fixed64`, `sfixed32`, `sfixed64`, `sint32`, `sint64`, `bool`, or `string`). The second element is the value type and can be any scalar type or message type already supported by `ProtoField`.
 
 ### Reuse a message
 

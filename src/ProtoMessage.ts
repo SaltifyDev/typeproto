@@ -7,9 +7,12 @@ import {
     kTag,
     kTagLength,
     ProtoFieldModifier,
+    ProtoMapFieldType,
+    ProtoMapKeyType,
     ProtoFieldOptions,
     ProtoFieldType,
     ProtoSpec,
+    ProtoValueType,
 } from './ProtoSpec';
 import { ProtoSerializer, ScalarSerializerCompiler } from './ProtoSerializer';
 import { ScalarType, ScalarTypeDefaultValue } from './ScalarType';
@@ -33,6 +36,44 @@ export type InferProtoModelInput<T extends ProtoModel | ProtoMessage<ProtoModel>
     ? InferProtoModelInput<M>
     : never;
 
+type ProtoMessageFieldType = Exclude<ProtoValueType, ScalarType>;
+
+function isMapFieldType(type: ProtoFieldType): type is ProtoMapFieldType {
+    return Array.isArray(type);
+}
+
+function isMessageValueType(type: ProtoValueType): type is ProtoMessageFieldType {
+    return typeof type === 'function' || (typeof type === 'object' && type !== null && !Array.isArray(type));
+}
+
+function isMessageFieldType(type: ProtoFieldType): type is ProtoMessageFieldType {
+    return typeof type === 'function' || (typeof type === 'object' && type !== null && !Array.isArray(type));
+}
+
+function compileScalarSizeCalculator<T extends ScalarType>(
+    type: T,
+    spec: ProtoSpec<T, boolean, boolean>
+): ProtoSizeCalculator {
+    return ScalarSizeCalculatorCompiler[type](spec);
+}
+
+function compileScalarSerializer<T extends ScalarType>(
+    type: T,
+    spec: ProtoSpec<T, boolean, boolean>
+): ProtoSerializer<any> {
+    return ScalarSerializerCompiler[type](spec);
+}
+
+function compileScalarDeserializer<T extends ScalarType>(
+    type: T,
+    key: string,
+    spec: ProtoSpec<T, boolean, boolean>
+): ProtoDeserializer {
+    return ScalarDeserializerCompiler[type](key, spec);
+}
+
+type CompiledSerializer = (data: any, writer: CodedWriter, cache: WeakMap<object, number>) => void;
+
 export class ProtoMessage<const T extends ProtoModel> {
     private static compiledMessages = new WeakMap<ProtoModel, ProtoMessage<ProtoModel>>();
 
@@ -46,28 +87,138 @@ export class ProtoMessage<const T extends ProtoModel> {
         for (const key in model) {
             const spec = model[key];
             const type = spec.type;
-            if (typeof type === 'function' || typeof type === 'object') {
+            if (isMapFieldType(type)) {
+                const [keyType, valueType] = type;
+                const keySpec = ProtoField(1, keyType);
+                const valueSpec = ProtoField(2, valueType);
+                const keySizeCalculator = compileScalarSizeCalculator(keyType, keySpec);
+                const keySerializer = compileScalarSerializer(keyType, keySpec) as CompiledSerializer;
+                const keyDeserializer = compileScalarDeserializer(keyType, 'key', keySpec);
+
+                let valueSizeCalculator: ProtoSizeCalculator;
+                let valueSerializer: CompiledSerializer;
+                let valueDeserializer: ProtoDeserializer;
+                let createValueDefault: () => any;
+
+                if (isMessageValueType(valueType)) {
+                    let modelOrLazy: ProtoModel | undefined;
+                    const resolveValueModel = () => {
+                        if (modelOrLazy === undefined) {
+                            if (typeof valueType === 'function') {
+                                const modelOrMessage = valueType();
+                                if (modelOrMessage instanceof ProtoMessage) {
+                                    modelOrLazy = modelOrMessage.model;
+                                } else {
+                                    modelOrLazy = modelOrMessage;
+                                }
+                            } else if (valueType instanceof ProtoMessage) {
+                                modelOrLazy = valueType.model;
+                            } else {
+                                modelOrLazy = valueType;
+                            }
+                        }
+                        return modelOrLazy!;
+                    };
+
+                    valueSizeCalculator = (data, cache) => {
+                        const message = ProtoMessage.of(resolveValueModel());
+                        const bodySize = cache.get(data) ?? message.calculateSerializedSize(data, cache);
+                        return valueSpec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
+                    };
+                    valueSerializer = (data, writer, cache) => {
+                        const message = ProtoMessage.of(resolveValueModel());
+                        const bodySize = cache.get(data) ?? message.calculateSerializedSize(data, cache);
+                        writer.writeVarint(valueSpec[kTag]);
+                        writer.writeVarint(bodySize);
+                        message.write(data, writer, cache);
+                    };
+                    valueDeserializer = (draft, reader) => {
+                        const message = ProtoMessage.of(resolveValueModel());
+                        const item = message.createDraft();
+                        const length = reader.readVarint();
+                        const offset = reader.offset;
+                        message.read(item, reader, offset + length);
+                        draft.value = item;
+                    };
+                    createValueDefault = () => ProtoMessage.of(resolveValueModel()).createDraft();
+                } else {
+                    const scalarValueType = valueType;
+                    const scalarValueSpec = valueSpec as ProtoSpec<typeof scalarValueType, false, false>;
+                    valueSizeCalculator = compileScalarSizeCalculator(scalarValueType, scalarValueSpec);
+                    valueSerializer = compileScalarSerializer(scalarValueType, scalarValueSpec) as CompiledSerializer;
+                    valueDeserializer = compileScalarDeserializer(scalarValueType, 'value', scalarValueSpec);
+                    createValueDefault = () => ScalarTypeDefaultValue[valueType];
+                }
+
+                this.fieldSizeCalculators.set(key, (data: ReadonlyMap<any, any>, cache) => {
+                    let size = 0;
+                    for (const [entryKey, entryValue] of data) {
+                        const bodySize =
+                            keySizeCalculator(entryKey, cache) +
+                            valueSizeCalculator(entryValue, cache);
+                        size += spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
+                    }
+                    return size;
+                });
+                this.fieldSerializers.set(key, (data: ReadonlyMap<any, any>, writer, cache) => {
+                    for (const [entryKey, entryValue] of data) {
+                        const bodySize =
+                            keySizeCalculator(entryKey, cache) +
+                            valueSizeCalculator(entryValue, cache);
+                        writer.writeVarint(spec[kTag]);
+                        writer.writeVarint(bodySize);
+                        keySerializer(entryKey, writer, cache);
+                        valueSerializer(entryValue, writer, cache);
+                    }
+                });
+                if (spec.optional) {
+                    this.fieldDefaultValues.push([key, undefined]);
+                } else {
+                    this.fieldDefaultValues.push([key, () => new Map()]);
+                }
+                this.fieldDeserializers.set(spec.fieldNumber, (draft, reader) => {
+                    const length = reader.readVarint();
+                    const offset = reader.offset;
+                    const entryDraft = {
+                        key: ScalarTypeDefaultValue[keyType],
+                        value: createValueDefault(),
+                    };
+
+                    while (reader.offset < offset + length) {
+                        const { fieldNumber, wireType } = reader.readTag();
+                        if (fieldNumber === 1) {
+                            keyDeserializer(entryDraft, reader, wireType);
+                        } else if (fieldNumber === 2) {
+                            valueDeserializer(entryDraft, reader, wireType);
+                        } else {
+                            reader.skip(wireType);
+                        }
+                    }
+
+                    if (draft[key] === undefined) {
+                        draft[key] = new Map();
+                    }
+                    draft[key].set(entryDraft.key, entryDraft.value);
+                });
+            } else if (isMessageFieldType(type)) {
+                const messageType = type;
                 let modelOrLazy: ProtoModel | undefined;
                 function resolveModel() {
                     if (modelOrLazy === undefined) {
-                        if (typeof type === 'function') {
-                            const modelOrMessage = type();
+                        if (typeof messageType === 'function') {
+                            const modelOrMessage = messageType();
                             if (modelOrMessage instanceof ProtoMessage) {
                                 modelOrLazy = modelOrMessage.model;
                             } else {
                                 modelOrLazy = modelOrMessage;
                             }
-                        } else if (typeof type === 'object') {
-                            if (type instanceof ProtoMessage) {
-                                modelOrLazy = type.model;
-                            } else {
-                                modelOrLazy = type;
-                            }
+                        } else if (messageType instanceof ProtoMessage) {
+                            modelOrLazy = messageType.model;
                         } else {
-                            throw new Error('Unexpected type');
+                            modelOrLazy = messageType;
                         }
                     }
-                    return modelOrLazy;
+                    return modelOrLazy!;
                 }
                 if (spec.repeated) {
                     this.fieldSizeCalculators.set(key, (data, cache) => {
@@ -129,21 +280,23 @@ export class ProtoMessage<const T extends ProtoModel> {
                     });
                 }
             } else {
-                this.fieldSizeCalculators.set(key, ScalarSizeCalculatorCompiler[type](spec));
-                this.fieldSerializers.set(key, ScalarSerializerCompiler[type](spec));
+                const scalarType = type as ScalarType;
+                const scalarSpec = spec as ProtoSpec<typeof scalarType, boolean, boolean>;
+                this.fieldSizeCalculators.set(key, compileScalarSizeCalculator(scalarType, scalarSpec));
+                this.fieldSerializers.set(key, compileScalarSerializer(scalarType, scalarSpec));
                 if (spec.repeated) {
                     this.fieldDefaultValues.push([key, () => []]);
                 } else if (spec.optional) {
                     this.fieldDefaultValues.push([key, undefined]);
                 } else {
-                    this.fieldDefaultValues.push([key, ScalarTypeDefaultValue[type]]);
+                    this.fieldDefaultValues.push([key, ScalarTypeDefaultValue[scalarType]]);
                 }
                 this.fieldDeserializers.set(
                     spec.fieldNumber,
-                    ScalarDeserializerCompiler[type](
+                    compileScalarDeserializer(
+                        scalarType,
                         key,
-                        // @ts-ignore
-                        spec
+                        scalarSpec
                     )
                 );
             }
@@ -248,6 +401,11 @@ export function ProtoField<T extends ProtoFieldType>(
     fieldNumber: number,
     type: T
 ): ProtoSpec<T, false, false>;
+export function ProtoField<T extends ProtoMapFieldType>(
+    fieldNumber: number,
+    type: T,
+    modifier: 'optional'
+): ProtoSpec<T, true, false>;
 export function ProtoField<T extends ProtoFieldType>(
     fieldNumber: number,
     type: T,
@@ -265,12 +423,27 @@ export function ProtoField<T extends ProtoFieldType>(
     modifier?: ProtoFieldModifier,
     options?: ProtoFieldOptions
 ): ProtoSpec<T, boolean, boolean> {
+    if (isMapFieldType(type)) {
+        const [keyType, valueType] = type;
+        if (!MapKeyWireTypes.has(keyType)) {
+            throw new Error(`Unsupported map key type: ${String(keyType)}`);
+        }
+        if (isMapFieldType(valueType as ProtoFieldType)) {
+            throw new Error('Map values cannot be map types.');
+        }
+        if (modifier === 'repeated') {
+            throw new Error('Map fields cannot be repeated.');
+        }
+        if (options?.packed !== undefined) {
+            throw new Error('Map fields cannot be packed.');
+        }
+    }
     if (modifier === 'repeated' && options?.packed === undefined) {
         options = { ...options, packed: true };
     }
     const tag = Converter.tag(
         fieldNumber,
-        typeof type === 'function' || typeof type === 'object'
+        isMapFieldType(type) || isMessageFieldType(type)
             ? WireType.LengthDelimited
             : options?.packed
             ? WireType.LengthDelimited
@@ -286,3 +459,18 @@ export function ProtoField<T extends ProtoFieldType>(
         [kTagLength]: SizeOf.varint32(tag),
     };
 }
+
+const MapKeyWireTypes = new Set<ProtoMapKeyType>([
+    'int32',
+    'int64',
+    'uint32',
+    'uint64',
+    'fixed32',
+    'fixed64',
+    'sfixed32',
+    'sfixed64',
+    'sint32',
+    'sint64',
+    'bool',
+    'string',
+]);
