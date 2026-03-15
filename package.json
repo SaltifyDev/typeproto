@@ -22,8 +22,8 @@
   "author": "Young",
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^22.19.2",
-    "tsdown": "^0.18.1",
+    "@types/node": "^22.19.15",
+    "tsdown": "^0.18.4",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   },
