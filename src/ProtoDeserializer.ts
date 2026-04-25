@@ -170,14 +170,14 @@ export const ScalarDeserializerCompiler: {
             if (wireType === WireType.LengthDelimited) { // packed
                 const count = reader.readVarint() / Fixed32Size;
                 for (let i = 0; i < count; i++) {
-                    draft[key].push(Converter.zigzagDecode32(reader.readFixed32()));
+                    draft[key].push(Converter.toSigned32(reader.readFixed32()));
                 }
             } else {
-                draft[key].push(Converter.zigzagDecode32(reader.readFixed32()));
+                draft[key].push(Converter.toSigned32(reader.readFixed32()));
             }
         }
         : (draft, reader) => {
-            draft[key] = Converter.zigzagDecode32(reader.readFixed32());
+            draft[key] = Converter.toSigned32(reader.readFixed32());
         },
 
     sfixed64: (key, spec) => spec.repeated
@@ -185,14 +185,14 @@ export const ScalarDeserializerCompiler: {
             if (wireType === WireType.LengthDelimited) { // packed
                 const count = reader.readVarint() / Fixed64Size;
                 for (let i = 0; i < count; i++) {
-                    draft[key].push(Converter.zigzagDecode64(reader.readFixed64()));
+                    draft[key].push(Converter.toSigned64(reader.readFixed64()));
                 }
             } else {
-                draft[key].push(Converter.zigzagDecode64(reader.readFixed64()));
+                draft[key].push(Converter.toSigned64(reader.readFixed64()));
             }
         }
         : (draft, reader) => {
-            draft[key] = Converter.zigzagDecode64(reader.readFixed64());
+            draft[key] = Converter.toSigned64(reader.readFixed64());
         },
     
     sint32: (key, spec) => spec.repeated

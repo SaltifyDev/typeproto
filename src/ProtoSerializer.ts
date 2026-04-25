@@ -243,18 +243,18 @@ export const ScalarSerializerCompiler: Record<
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
-                    writer.writeFixed32(Converter.zigzagEncode32(value));
+                    writer.writeFixed32(Converter.toUnsigned32(value));
                 }
             })
             : defineSerializer<number[]>((data, writer) => {
                 for (const value of data) {
                     writer.writeVarint(spec[kTag]);
-                    writer.writeFixed32(Converter.zigzagEncode32(value));
+                    writer.writeFixed32(Converter.toUnsigned32(value));
                 }
             })
         : defineSerializer<number>((data, writer) => {
             writer.writeVarint(spec[kTag]);
-            writer.writeFixed32(Converter.zigzagEncode32(data));
+            writer.writeFixed32(Converter.toUnsigned32(data));
         }),
     
     sfixed64: (spec) => spec.repeated ?
@@ -264,18 +264,18 @@ export const ScalarSerializerCompiler: Record<
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
-                    writer.writeFixed64(Converter.zigzagEncode64(value));
+                    writer.writeFixed64(Converter.toUnsigned64(value));
                 }
             })
             : defineSerializer<bigint[]>((data, writer) => {
                 for (const value of data) {
                     writer.writeVarint(spec[kTag]);
-                    writer.writeFixed64(Converter.zigzagEncode64(value));
+                    writer.writeFixed64(Converter.toUnsigned64(value));
                 }
             })
         : defineSerializer<bigint>((data, writer) => {
             writer.writeVarint(spec[kTag]);
-            writer.writeFixed64(Converter.zigzagEncode64(data));
+            writer.writeFixed64(Converter.toUnsigned64(data));
         }),
     
     sint32: (spec) => spec.repeated ?
