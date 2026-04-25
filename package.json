@@ -14,6 +14,7 @@
   "typings": "dist/index.d.mts",
   "scripts": {
     "build": "tsdown",
+    "test": "tsx --test test/*Test.ts",
     "prepack": "npm run build"
   },
   "keywords": [

@@ -1,8 +1,9 @@
 import { ProtoField, ProtoMessage } from '../src';
 
 import assert from 'node:assert/strict';
+import test from 'node:test';
 
-const TestMessage = ProtoMessage.of({
+const GeneralMessage = ProtoMessage.of({
     uint32Field: ProtoField(1, 'uint32'),
     fixed32Field: ProtoField(2, 'fixed32'),
     sint32Field: ProtoField(3, 'sint32'),
@@ -18,60 +19,115 @@ const TestMessage = ProtoMessage.of({
     repeatedNotPackedField: ProtoField(9, 'uint32', 'repeated', { packed: false }),
 });
 
-const encoded = TestMessage.encode({
-    uint32Field: 1,
-    fixed32Field: 2,
-    sint32Field: -1,
-    boolField: true,
-    stringField: 'test',
-    nestedMessageField: {
-        nestedField: 1,
-    },
-    repeatedMessageField: [
-        { nestedField: 1 },
-        { nestedField: 2 },
-    ],
-    repeatedPackedField: [1, 2, 3],
-    repeatedNotPackedField: [4, 5, 6],
+const NestedValue = ProtoMessage.of({
+    count: ProtoField(1, 'uint32'),
+    label: ProtoField(2, 'string', 'optional'),
 });
 
-assert.equal(
-    encoded.toString('hex'),
-    '08011502000000180120012a0474657374320208013a0208013a0208024203010203480448054806'
-);
-
-const decoded = TestMessage.decode(encoded);
-assert.deepEqual(decoded, {
-    uint32Field: 1,
-    fixed32Field: 2,
-    sint32Field: -1,
-    boolField: true,
-    stringField: 'test',
-    nestedMessageField: { nestedField: 1 },
-    repeatedMessageField: [
-        { nestedField: 1 },
-        { nestedField: 2 },
-    ],
-    repeatedPackedField: [1, 2, 3],
-    repeatedNotPackedField: [4, 5, 6],
+const MapMessage = ProtoMessage.of({
+    idToName: ProtoField(1, ['uint32', 'string']),
+    userToValue: ProtoField(2, ['string', NestedValue]),
+    optionalFlags: ProtoField(3, ['bool', 'uint32'], 'optional'),
+    bigMap: ProtoField(4, ['uint64', 'string']),
 });
 
-const decodedDefault = TestMessage.decode(Buffer.alloc(0));
-assert.deepEqual(decodedDefault, {
-    uint32Field: 0,
-    fixed32Field: 0,
-    sint32Field: 0,
-    boolField: false,
-    stringField: '',
-    nestedMessageField: {
-        nestedField: 0,
-    },
-    repeatedMessageField: [],
-    repeatedPackedField: [],
-    repeatedNotPackedField: [],
+test('encodes and decodes scalar and nested message fields', () => {
+    const value = {
+        uint32Field: 1,
+        fixed32Field: 2,
+        sint32Field: -1,
+        boolField: true,
+        stringField: 'test',
+        nestedMessageField: {
+            nestedField: 1,
+        },
+        repeatedMessageField: [
+            { nestedField: 1 },
+            { nestedField: 2 },
+        ],
+        repeatedPackedField: [1, 2, 3],
+        repeatedNotPackedField: [4, 5, 6],
+    };
+
+    const encoded = GeneralMessage.encode(value);
+    assert.equal(
+        encoded.toString('hex'),
+        '08011502000000180120012a0474657374320208013a0208013a0208024203010203480448054806'
+    );
+
+    assert.deepEqual(GeneralMessage.decode(encoded), value);
+
+    assert.deepEqual(GeneralMessage.decode(Buffer.alloc(0)), {
+        uint32Field: 0,
+        fixed32Field: 0,
+        sint32Field: 0,
+        boolField: false,
+        stringField: '',
+        nestedMessageField: {
+            nestedField: 0,
+        },
+        repeatedMessageField: [],
+        repeatedPackedField: [],
+        repeatedNotPackedField: [],
+    });
+
+    assert.equal(GeneralMessage.encode({}).toString('hex'), '');
 });
 
-const encodedWithDefaults = TestMessage.encode({});
-assert.equal(encodedWithDefaults.toString('hex'), '');
+test('encodes and decodes map fields', () => {
+    const encoded = MapMessage.encode({
+        idToName: new Map([
+            [1, 'one'],
+            [2, ''],
+        ]),
+        userToValue: new Map([
+            ['alice', { count: 7, label: 'A' }],
+            ['bob', {}],
+        ]),
+        bigMap: new Map([
+            [1n, 'first'],
+        ]),
+    });
 
-console.log('General tests passed');
+    assert.equal(
+        encoded.toString('hex'),
+        [
+            '0a07080112036f6e65',
+            '0a0408021200',
+            '120e0a05616c69636512050807120141',
+            '12070a03626f621200',
+            '2209080112056669727374',
+        ].join('')
+    );
+
+    const decoded = MapMessage.decode(encoded);
+    assert.deepEqual(Array.from(decoded.idToName.entries()), [
+        [1, 'one'],
+        [2, ''],
+    ]);
+    assert.deepEqual(Array.from(decoded.userToValue.entries()), [
+        ['alice', { count: 7, label: 'A' }],
+        ['bob', { count: 0, label: undefined }],
+    ]);
+    assert.equal(decoded.optionalFlags, undefined);
+    assert.deepEqual(Array.from(decoded.bigMap.entries()), [
+        [1n, 'first'],
+    ]);
+
+    const decodedDefault = MapMessage.decode(Buffer.alloc(0));
+    assert.deepEqual(Array.from(decodedDefault.idToName.entries()), []);
+    assert.deepEqual(Array.from(decodedDefault.userToValue.entries()), []);
+    assert.equal(decodedDefault.optionalFlags, undefined);
+    assert.deepEqual(Array.from(decodedDefault.bigMap.entries()), []);
+
+    const optionalRoundTrip = MapMessage.decode(MapMessage.encode({
+        optionalFlags: new Map([
+            [true, 1],
+            [false, 2],
+        ]),
+    }));
+    assert.deepEqual(Array.from(optionalRoundTrip.optionalFlags?.entries() ?? []), [
+        [true, 1],
+        [false, 2],
+    ]);
+});
