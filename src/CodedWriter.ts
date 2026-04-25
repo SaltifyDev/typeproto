@@ -17,19 +17,19 @@ export class CodedWriter {
     }
 
     writeVarint(value: number): void {
-        while (value > 0x7F) {
-            this.writeRawByte((value & 0x7F) | 0x80);
+        while (value > 0x7f) {
+            this.writeRawByte((value & 0x7f) | 0x80);
             value >>>= 7;
         }
-        this.writeRawByte(value & 0x7F);
+        this.writeRawByte(value & 0x7f);
     }
 
     writeBigVarint(value: bigint): void {
-        while (value > BigInt(0x7F)) {
-            this.writeRawByte(Number((value & BigInt(0x7F)) | BigInt(0x80)));
+        while (value > BigInt(0x7f)) {
+            this.writeRawByte(Number((value & BigInt(0x7f)) | BigInt(0x80)));
             value >>= BigInt(7);
         }
-        this.writeRawByte(Number(value & BigInt(0x7F)));
+        this.writeRawByte(Number(value & BigInt(0x7f)));
     }
 
     writeFixed32(value: number): void {
@@ -38,8 +38,8 @@ export class CodedWriter {
     }
 
     writeFixed64(value: bigint): void {
-        const low = Number(value & BigInt(0xFFFFFFFF));
-        const high = Number((value >> BigInt(32)) & BigInt(0xFFFFFFFF));
+        const low = Number(value & BigInt(0xffffffff));
+        const high = Number((value >> BigInt(32)) & BigInt(0xffffffff));
         this.writeFixed32(low);
         this.writeFixed32(high);
     }
@@ -58,4 +58,3 @@ export class CodedWriter {
         return this.buffer;
     }
 }
-

@@ -1,24 +1,24 @@
 import { CodedReader } from './CodedReader';
 import { CodedWriter } from './CodedWriter';
-import { ProtoDeserializer, ScalarDeserializerCompiler } from './ProtoDeserializer';
+import { Converter } from './Converter';
+import { type ProtoDeserializer, ScalarDeserializerCompiler } from './ProtoDeserializer';
+import { type ProtoSerializer, ScalarSerializerCompiler } from './ProtoSerializer';
+import { type ProtoSizeCalculator, ScalarSizeCalculatorCompiler, SizeOf } from './ProtoSizeCalculator';
 import {
-    InferProtoSpec,
-    InferProtoSpecInput,
+    type InferProtoSpec,
+    type InferProtoSpecInput,
     kTag,
     kTagLength,
-    ProtoFieldModifier,
-    ProtoMapFieldType,
-    ProtoMapKeyType,
-    ProtoFieldOptions,
-    ProtoFieldType,
-    ProtoSpec,
-    ProtoValueType,
+    type ProtoFieldModifier,
+    type ProtoFieldOptions,
+    type ProtoFieldType,
+    type ProtoMapFieldType,
+    type ProtoMapKeyType,
+    type ProtoSpec,
+    type ProtoValueType,
 } from './ProtoSpec';
-import { ProtoSerializer, ScalarSerializerCompiler } from './ProtoSerializer';
-import { ScalarType, ScalarTypeDefaultValue } from './ScalarType';
-import { ScalarSizeCalculatorCompiler, ProtoSizeCalculator, SizeOf } from './ProtoSizeCalculator';
+import { type ScalarType, ScalarTypeDefaultValue } from './ScalarType';
 import { WireType } from './WireType';
-import { Converter } from './Converter';
 
 export interface ProtoModel extends Record<string, ProtoSpec<ProtoFieldType, boolean, boolean>> {}
 
@@ -326,7 +326,7 @@ export class ProtoMessage<const T extends ProtoModel> {
             }
             const serializer = this.fieldSerializers.get(key)!;
             serializer(
-                // @ts-ignore
+                // @ts-expect-error
                 value,
                 writer,
                 cache
@@ -370,10 +370,10 @@ export class ProtoMessage<const T extends ProtoModel> {
     }
 
     static of<const T extends ProtoModel>(model: T): ProtoMessage<T> {
-        let message = this.compiledMessages.get(model);
+        let message = ProtoMessage.compiledMessages.get(model);
         if (message === undefined) {
             message = new ProtoMessage(model);
-            this.compiledMessages.set(model, message);
+            ProtoMessage.compiledMessages.set(model, message);
         }
         return message as ProtoMessage<T>;
     }

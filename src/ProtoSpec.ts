@@ -1,5 +1,5 @@
-import { InferProtoModel, InferProtoModelInput, ProtoMessage, ProtoModel } from './ProtoMessage';
-import { ScalarType } from './ScalarType';
+import type { InferProtoModel, InferProtoModelInput, ProtoMessage, ProtoModel } from './ProtoMessage';
+import type { ScalarType } from './ScalarType';
 
 export type Supplier<T> = () => T;
 export type ProtoValueType =

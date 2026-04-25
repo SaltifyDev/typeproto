@@ -1,5 +1,6 @@
-import assert from 'node:assert/strict';
 import { ProtoField, ProtoMessage } from '../src';
+
+import assert from 'node:assert/strict';
 
 const NestedValue = ProtoMessage.of({
     count: ProtoField(1, 'uint32'),

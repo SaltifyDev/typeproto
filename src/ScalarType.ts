@@ -1,4 +1,4 @@
-import { ScalarTypeToTsType } from './ProtoSpec';
+import type { ScalarTypeToTsType } from './ProtoSpec';
 
 export type ScalarType =
     | 'double'

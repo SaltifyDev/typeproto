@@ -1,8 +1,8 @@
-import { CodedWriter } from './CodedWriter';
+import type { CodedWriter } from './CodedWriter';
 import { DoubleSize, Fixed32Size, Fixed64Size, FloatSize } from './Constants';
 import { Converter } from './Converter';
-import { kTag, ProtoFieldType, ProtoSpec } from './ProtoSpec';
-import { ScalarType } from './ScalarType';
+import { kTag, type ProtoFieldType, type ProtoSpec } from './ProtoSpec';
+import type { ScalarType } from './ScalarType';
 
 export type ProtoSerializer<T = any> = T extends boolean ? (data: boolean, writer: CodedWriter) => void
     : T extends number ? (data: number, writer: CodedWriter) => void

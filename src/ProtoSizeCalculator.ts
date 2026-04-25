@@ -1,7 +1,7 @@
 import { DoubleSize, Fixed32Size, Fixed64Size, FloatSize } from './Constants';
 import { Converter } from './Converter';
-import { kTagLength, ProtoFieldType, ProtoSpec } from './ProtoSpec';
-import { ScalarType } from './ScalarType';
+import { kTagLength, type ProtoFieldType, type ProtoSpec } from './ProtoSpec';
+import type { ScalarType } from './ScalarType';
 
 const VARINT32_BYTE_2 = 0x80;
 const VARINT32_BYTE_3 = 0x4000;

@@ -1,5 +1,6 @@
-import assert from 'node:assert/strict';
 import { ProtoField, ProtoMessage } from '../src';
+
+import assert from 'node:assert/strict';
 
 const TestMessage = ProtoMessage.of({
     uint32Field: ProtoField(1, 'uint32'),

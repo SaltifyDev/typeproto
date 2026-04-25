@@ -1,9 +1,9 @@
-import { ScalarType } from './ScalarType';
-import { CodedReader } from './CodedReader';
-import { ProtoSpec } from './ProtoSpec';
-import { Converter } from './Converter';
-import { WireType } from './WireType';
+import type { CodedReader } from './CodedReader';
 import { DoubleSize, Fixed32Size, Fixed64Size, FloatSize } from './Constants';
+import { Converter } from './Converter';
+import type { ProtoSpec } from './ProtoSpec';
+import type { ScalarType } from './ScalarType';
+import { WireType } from './WireType';
 
 export type ProtoDeserializer = (draft: any, reader: CodedReader, wireType: WireType) => void;
 

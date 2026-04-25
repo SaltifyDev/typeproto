@@ -26,7 +26,7 @@ export class CodedReader {
         let shift = 0;
         while (true) {
             const byte = this.readByte();
-            result |= (byte & 0x7F) << shift;
+            result |= (byte & 0x7f) << shift;
             if ((byte & 0x80) === 0) {
                 break;
             }
@@ -40,7 +40,7 @@ export class CodedReader {
         let shift = BigInt(0);
         while (true) {
             const byte = BigInt(this.readByte());
-            result |= (byte & BigInt(0x7F)) << shift;
+            result |= (byte & BigInt(0x7f)) << shift;
             if ((byte & BigInt(0x80)) === BigInt(0)) {
                 break;
             }
