@@ -82,7 +82,30 @@ function sumLengthDelimited<T>(data: readonly T[], sizeOfItem: (item: T) => numb
     return total;
 }
 
-export type ProtoSizeCalculator = (data: any, cache: WeakMap<object, number>) => number;
+export class SizeCache {
+    private readonly sizes: number[] = [];
+    private readOffset = 0;
+
+    push(size: number): void {
+        this.sizes.push(size);
+    }
+
+    reserve(): number {
+        const index = this.sizes.length;
+        this.sizes.push(0);
+        return index;
+    }
+
+    set(index: number, size: number): void {
+        this.sizes[index] = size;
+    }
+
+    next(): number {
+        return this.sizes[this.readOffset++];
+    }
+}
+
+export type ProtoSizeCalculator = (data: any, cache: SizeCache) => number;
 
 // Set cache for repeated, packed, varint fields
 export const ScalarSizeCalculatorCompiler: Record<
@@ -110,7 +133,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: bigint[], cache) => {
                 const bodySize = sumVarint64Array(data, Converter.toUnsigned64);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: bigint[]) =>
@@ -121,7 +144,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: bigint[], cache) => {
                 const bodySize = sumVarint64Array(data);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: bigint[]) =>
@@ -132,7 +155,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: number[], cache) => {
                 const bodySize = sumVarint32Array(data, Converter.toUnsigned32);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: number[]) =>
@@ -167,11 +190,18 @@ export const ScalarSizeCalculatorCompiler: Record<
         : () => spec[kTagLength] + 1,
 
     string: (spec) => spec.repeated
-        ? (data: string[]) => {
-            return sumLengthDelimited(data, (item) => Buffer.byteLength(item)) + spec[kTagLength] * data.length;
+        ? (data: string[], cache) => {
+            let total = spec[kTagLength] * data.length;
+            for (let i = 0; i < data.length; i++) {
+                const itemSize = Buffer.byteLength(data[i]);
+                cache.push(itemSize);
+                total += SizeOf.varint32(itemSize) + itemSize;
+            }
+            return total;
         }
-        : (data: string) => {
+        : (data: string, cache) => {
             const itemSize = Buffer.byteLength(data);
+            cache.push(itemSize);
             return spec[kTagLength] + SizeOf.varint32(itemSize) + itemSize;
         },
 
@@ -188,7 +218,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: number[], cache) => {
                 const bodySize = sumVarint32Array(data);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: number[]) =>
@@ -217,7 +247,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: number[], cache) => {
                 const bodySize = sumVarint32Array(data, Converter.zigzagEncode32);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: number[]) =>
@@ -228,7 +258,7 @@ export const ScalarSizeCalculatorCompiler: Record<
         spec.packed
             ? (data: bigint[], cache) => {
                 const bodySize = sumVarint64Array(data, Converter.zigzagEncode64);
-                cache.set(data, bodySize);
+                cache.push(bodySize);
                 return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
             }
             : (data: bigint[]) =>

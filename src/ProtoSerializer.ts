@@ -1,16 +1,11 @@
 import type { CodedWriter } from './CodedWriter';
 import { DoubleSize, Fixed32Size, Fixed64Size, FloatSize } from './Constants';
 import { Converter } from './Converter';
+import type { SizeCache } from './ProtoSizeCalculator';
 import { kTag, type ProtoFieldType, type ProtoSpec } from './ProtoSpec';
 import type { ScalarType } from './ScalarType';
 
-export type ProtoSerializer<T = any> = T extends boolean ? (data: boolean, writer: CodedWriter) => void
-    : T extends number ? (data: number, writer: CodedWriter) => void
-    : T extends bigint ? (data: bigint, writer: CodedWriter) => void
-    : T extends string ? (data: string, writer: CodedWriter) => void
-    : T extends Buffer ? (data: Buffer, writer: CodedWriter) => void
-    : T extends any ? (data: T, writer: CodedWriter, lengthCache: WeakMap<object, number>) => void
-    : never;
+export type ProtoSerializer<T = any> = (data: T, writer: CodedWriter, lengthCache: SizeCache) => void;
 
 function defineSerializer<T>(s: ProtoSerializer<T>): ProtoSerializer<T> {
     return s;
@@ -64,7 +59,7 @@ export const ScalarSerializerCompiler: Record<
     int64: (spec) => spec.repeated ?
         spec.packed 
             ? defineSerializer<bigint[]>((data, writer, lengthCache) => {
-                const length = lengthCache.get(data)!;
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
@@ -85,7 +80,7 @@ export const ScalarSerializerCompiler: Record<
     uint64: (spec) => spec.repeated ?
         spec.packed 
             ? defineSerializer<bigint[]>((data, writer, lengthCache) => {
-                const length = lengthCache.get(data)!;
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
@@ -106,7 +101,7 @@ export const ScalarSerializerCompiler: Record<
     int32: (spec) => spec.repeated ?
         spec.packed 
             ? defineSerializer<number[]>((data, writer, lengthCache) => {
-                const length = lengthCache.get(data)!;
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
@@ -188,17 +183,19 @@ export const ScalarSerializerCompiler: Record<
         }),
     
     string: (spec) => spec.repeated
-        ? defineSerializer<string[]>((data, writer) => {
+        ? defineSerializer<string[]>((data, writer, lengthCache) => {
             for (const value of data) {
+                const byteLength = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
-                writer.writeVarint(Buffer.byteLength(value));
-                writer.writeRawBytes(Buffer.from(value));
+                writer.writeVarint(byteLength);
+                writer.writeUtf8String(value, byteLength);
             }
         })
-        : defineSerializer<string>((data, writer) => {
+        : defineSerializer<string>((data, writer, lengthCache) => {
+            const byteLength = lengthCache.next();
             writer.writeVarint(spec[kTag]);
-            writer.writeVarint(Buffer.byteLength(data));
-            writer.writeRawBytes(Buffer.from(data));
+            writer.writeVarint(byteLength);
+            writer.writeUtf8String(data, byteLength);
         }),
 
     bytes: (spec) => spec.repeated
@@ -218,7 +215,7 @@ export const ScalarSerializerCompiler: Record<
     uint32: (spec) => spec.repeated ?
         spec.packed 
             ? defineSerializer<number[]>((data, writer, lengthCache) => {
-                const length = lengthCache.get(data)!;
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
@@ -280,8 +277,8 @@ export const ScalarSerializerCompiler: Record<
     
     sint32: (spec) => spec.repeated ?
         spec.packed 
-            ? defineSerializer<number[]>((data, writer) => {
-                const length = data.length * Fixed32Size;
+            ? defineSerializer<number[]>((data, writer, lengthCache) => {
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {
@@ -302,7 +299,7 @@ export const ScalarSerializerCompiler: Record<
     sint64: (spec) => spec.repeated ?
         spec.packed 
             ? defineSerializer<bigint[]>((data, writer, lengthCache) => {
-                const length = lengthCache.get(data)!;
+                const length = lengthCache.next();
                 writer.writeVarint(spec[kTag]);
                 writer.writeVarint(length);
                 for (const value of data) {

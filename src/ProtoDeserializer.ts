@@ -135,10 +135,10 @@ export const ScalarDeserializerCompiler: {
     
     string: (key, spec) => spec.repeated
         ? (draft, reader) => {
-            draft[key].push(reader.readBytes(reader.readVarint()).toString());
+            draft[key].push(reader.readString(reader.readVarint()));
         }
         : (draft, reader) => {
-            draft[key] = reader.readBytes(reader.readVarint()).toString();
+            draft[key] = reader.readString(reader.readVarint());
         },
 
     bytes: (key, spec) => spec.repeated

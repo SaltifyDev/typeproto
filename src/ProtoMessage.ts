@@ -3,7 +3,7 @@ import { CodedWriter } from './CodedWriter';
 import { Converter } from './Converter';
 import { type ProtoDeserializer, ScalarDeserializerCompiler } from './ProtoDeserializer';
 import { type ProtoSerializer, ScalarSerializerCompiler } from './ProtoSerializer';
-import { type ProtoSizeCalculator, ScalarSizeCalculatorCompiler, SizeOf } from './ProtoSizeCalculator';
+import { type ProtoSizeCalculator, ScalarSizeCalculatorCompiler, SizeCache, SizeOf } from './ProtoSizeCalculator';
 import {
     type InferProtoSpec,
     type InferProtoSpecInput,
@@ -72,22 +72,41 @@ function compileScalarDeserializer<T extends ScalarType>(
     return ScalarDeserializerCompiler[type](key, spec);
 }
 
-type CompiledSerializer = (data: any, writer: CodedWriter, cache: WeakMap<object, number>) => void;
+type CompiledSerializer = (data: any, writer: CodedWriter, cache: SizeCache) => void;
+
+interface CompiledField {
+    key: string;
+    calculateSize: ProtoSizeCalculator;
+    serialize: CompiledSerializer;
+}
+
+const PackedVarintScalarTypes = new Set<ScalarType>([
+    'int32',
+    'uint32',
+    'sint32',
+    'int64',
+    'uint64',
+    'sint64',
+]);
+
+const MAX_FAST_FIELD_NUMBER = 128;
 
 export class ProtoMessage<const T extends ProtoModel> {
     private static compiledMessages = new WeakMap<ProtoModel, ProtoMessage<ProtoModel>>();
 
-    private readonly fieldSizeCalculators = new Map<string, ProtoSizeCalculator>();
-    private readonly fieldSerializers = new Map<string, ProtoSerializer>();
+    private readonly compiledFields: CompiledField[] = [];
+    private readonly needsSizeCache: boolean = false;
 
     private readonly fieldDefaultValues: [string, any | (() => any)][] = [];
-    private readonly fieldDeserializers = new Map<number, ProtoDeserializer>();
+    private readonly fastFieldDeserializers: (ProtoDeserializer | undefined)[] = [];
+    private sparseFieldDeserializers: Map<number, ProtoDeserializer> | undefined;
 
     private constructor(readonly model: T) {
         for (const key in model) {
             const spec = model[key];
             const type = spec.type;
             if (isMapFieldType(type)) {
+                this.needsSizeCache = true;
                 const [keyType, valueType] = type;
                 const keySpec = ProtoField(1, keyType);
                 const valueSpec = ProtoField(2, valueType);
@@ -101,46 +120,39 @@ export class ProtoMessage<const T extends ProtoModel> {
                 let createValueDefault: () => any;
 
                 if (isMessageValueType(valueType)) {
-                    let modelOrLazy: ProtoModel | undefined;
-                    const resolveValueModel = () => {
-                        if (modelOrLazy === undefined) {
-                            if (typeof valueType === 'function') {
-                                const modelOrMessage = valueType();
-                                if (modelOrMessage instanceof ProtoMessage) {
-                                    modelOrLazy = modelOrMessage.model;
-                                } else {
-                                    modelOrLazy = modelOrMessage;
-                                }
-                            } else if (valueType instanceof ProtoMessage) {
-                                modelOrLazy = valueType.model;
-                            } else {
-                                modelOrLazy = valueType;
-                            }
+                    let resolvedValueMessage: ProtoMessage<ProtoModel> | undefined =
+                        valueType instanceof ProtoMessage ? valueType : undefined;
+                    const resolveValueMessage = (): ProtoMessage<ProtoModel> => {
+                        if (resolvedValueMessage === undefined) {
+                            const target = typeof valueType === 'function' ? valueType() : valueType;
+                            resolvedValueMessage = target instanceof ProtoMessage ? target : ProtoMessage.of(target);
                         }
-                        return modelOrLazy!;
+                        return resolvedValueMessage;
                     };
 
                     valueSizeCalculator = (data, cache) => {
-                        const message = ProtoMessage.of(resolveValueModel());
-                        const bodySize = cache.get(data) ?? message.calculateSerializedSize(data, cache);
+                        const message = resolvedValueMessage ?? resolveValueMessage();
+                        const slot = cache.reserve();
+                        const bodySize = message.calculateSerializedSize(data, cache);
+                        cache.set(slot, bodySize);
                         return valueSpec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
                     };
                     valueSerializer = (data, writer, cache) => {
-                        const message = ProtoMessage.of(resolveValueModel());
-                        const bodySize = cache.get(data) ?? message.calculateSerializedSize(data, cache);
+                        const message = resolvedValueMessage ?? resolveValueMessage();
+                        const bodySize = cache.next();
                         writer.writeVarint(valueSpec[kTag]);
                         writer.writeVarint(bodySize);
                         message.write(data, writer, cache);
                     };
                     valueDeserializer = (draft, reader) => {
-                        const message = ProtoMessage.of(resolveValueModel());
+                        const message = resolvedValueMessage ?? resolveValueMessage();
                         const item = message.createDraft();
                         const length = reader.readVarint();
                         const offset = reader.offset;
                         message.read(item, reader, offset + length);
                         draft.value = item;
                     };
-                    createValueDefault = () => ProtoMessage.of(resolveValueModel()).createDraft();
+                    createValueDefault = () => (resolvedValueMessage ?? resolveValueMessage()).createDraft();
                 } else {
                     const scalarValueType = valueType;
                     const scalarValueSpec = valueSpec as ProtoSpec<typeof scalarValueType, false, false>;
@@ -150,42 +162,47 @@ export class ProtoMessage<const T extends ProtoModel> {
                     createValueDefault = () => ScalarTypeDefaultValue[valueType];
                 }
 
-                this.fieldSizeCalculators.set(key, (data: ReadonlyMap<any, any>, cache) => {
-                    let size = 0;
-                    for (const [entryKey, entryValue] of data) {
-                        const bodySize =
-                            keySizeCalculator(entryKey, cache) +
-                            valueSizeCalculator(entryValue, cache);
-                        size += spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
-                    }
-                    return size;
-                });
-                this.fieldSerializers.set(key, (data: ReadonlyMap<any, any>, writer, cache) => {
-                    for (const [entryKey, entryValue] of data) {
-                        const bodySize =
-                            keySizeCalculator(entryKey, cache) +
-                            valueSizeCalculator(entryValue, cache);
-                        writer.writeVarint(spec[kTag]);
-                        writer.writeVarint(bodySize);
-                        keySerializer(entryKey, writer, cache);
-                        valueSerializer(entryValue, writer, cache);
-                    }
+                this.compiledFields.push({
+                    key,
+                    calculateSize: (data: ReadonlyMap<any, any>, cache) => {
+                        let size = 0;
+                        for (const [entryKey, entryValue] of data) {
+                            const slot = cache.reserve();
+                            const bodySize =
+                                keySizeCalculator(entryKey, cache) +
+                                valueSizeCalculator(entryValue, cache);
+                            cache.set(slot, bodySize);
+                            size += spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
+                        }
+                        return size;
+                    },
+                    serialize: (data: ReadonlyMap<any, any>, writer, cache) => {
+                        for (const [entryKey, entryValue] of data) {
+                            const bodySize = cache.next();
+                            writer.writeVarint(spec[kTag]);
+                            writer.writeVarint(bodySize);
+                            keySerializer(entryKey, writer, cache);
+                            valueSerializer(entryValue, writer, cache);
+                        }
+                    },
                 });
                 if (spec.optional) {
                     this.fieldDefaultValues.push([key, undefined]);
                 } else {
                     this.fieldDefaultValues.push([key, () => new Map()]);
                 }
-                this.fieldDeserializers.set(spec.fieldNumber, (draft, reader) => {
+                this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
                     const length = reader.readVarint();
-                    const offset = reader.offset;
+                    const endOffset = reader.offset + length;
                     const entryDraft = {
                         key: ScalarTypeDefaultValue[keyType],
                         value: createValueDefault(),
                     };
 
-                    while (reader.offset < offset + length) {
-                        const { fieldNumber, wireType } = reader.readTag();
+                    while (reader.offset < endOffset) {
+                        const tag = reader.readVarint();
+                        const fieldNumber = tag >>> 3;
+                        const wireType = tag & 0x07;
                         if (fieldNumber === 1) {
                             keyDeserializer(entryDraft, reader, wireType);
                         } else if (fieldNumber === 2) {
@@ -201,48 +218,44 @@ export class ProtoMessage<const T extends ProtoModel> {
                     draft[key].set(entryDraft.key, entryDraft.value);
                 });
             } else if (isMessageFieldType(type)) {
+                this.needsSizeCache = true;
                 const messageType = type;
-                let modelOrLazy: ProtoModel | undefined;
-                function resolveModel() {
-                    if (modelOrLazy === undefined) {
-                        if (typeof messageType === 'function') {
-                            const modelOrMessage = messageType();
-                            if (modelOrMessage instanceof ProtoMessage) {
-                                modelOrLazy = modelOrMessage.model;
-                            } else {
-                                modelOrLazy = modelOrMessage;
-                            }
-                        } else if (messageType instanceof ProtoMessage) {
-                            modelOrLazy = messageType.model;
-                        } else {
-                            modelOrLazy = messageType;
-                        }
+                let resolvedMessage: ProtoMessage<ProtoModel> | undefined =
+                    messageType instanceof ProtoMessage ? messageType : undefined;
+                const resolveMessage = (): ProtoMessage<ProtoModel> => {
+                    if (resolvedMessage === undefined) {
+                        const target = typeof messageType === 'function' ? messageType() : messageType;
+                        resolvedMessage = target instanceof ProtoMessage ? target : ProtoMessage.of(target);
                     }
-                    return modelOrLazy!;
-                }
+                    return resolvedMessage;
+                };
                 if (spec.repeated) {
-                    this.fieldSizeCalculators.set(key, (data, cache) => {
-                        let size = spec[kTagLength] * data.length;
-                        const message = ProtoMessage.of(resolveModel());
-                        for (const item of data) {
-                            const bodySize = message.calculateSerializedSize(item, cache);
-                            cache.set(item, bodySize);
-                            size += SizeOf.varint32(bodySize) + bodySize;
-                        }
-                        return size;
-                    });
-                    this.fieldSerializers.set(key, (data, writer, cache) => {
-                        const message = ProtoMessage.of(resolveModel());
-                        for (const item of data) {
-                            const bodySize = cache.get(item)!;
-                            writer.writeVarint(spec[kTag]);
-                            writer.writeVarint(bodySize);
-                            message.write(item, writer, cache);
-                        }
+                    this.compiledFields.push({
+                        key,
+                        calculateSize: (data, cache) => {
+                            let size = spec[kTagLength] * data.length;
+                            const message = resolvedMessage ?? resolveMessage();
+                            for (const item of data) {
+                                const slot = cache.reserve();
+                                const bodySize = message.calculateSerializedSize(item, cache);
+                                cache.set(slot, bodySize);
+                                size += SizeOf.varint32(bodySize) + bodySize;
+                            }
+                            return size;
+                        },
+                        serialize: (data, writer, cache) => {
+                            const message = resolvedMessage ?? resolveMessage();
+                            for (const item of data) {
+                                const bodySize = cache.next();
+                                writer.writeVarint(spec[kTag]);
+                                writer.writeVarint(bodySize);
+                                message.write(item, writer, cache);
+                            }
+                        },
                     });
                     this.fieldDefaultValues.push([key, () => []]);
-                    this.fieldDeserializers.set(spec.fieldNumber, (draft, reader) => {
-                        const message = ProtoMessage.of(resolveModel());
+                    this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
+                        const message = resolvedMessage ?? resolveMessage();
                         const item = message.createDraft();
                         const length = reader.readVarint();
                         const offset = reader.offset;
@@ -250,28 +263,30 @@ export class ProtoMessage<const T extends ProtoModel> {
                         draft[key].push(item);
                     });
                 } else {
-                    this.fieldSizeCalculators.set(key, (data, cache) => {
-                        const message = ProtoMessage.of(resolveModel());
-                        const bodySize = message.calculateSerializedSize(data, cache);
-                        return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
-                    });
-                    this.fieldSerializers.set(key, (data, writer, cache) => {
-                        const message = ProtoMessage.of(resolveModel());
-                        const bodySize = cache.get(data)!;
-                        writer.writeVarint(spec[kTag]);
-                        writer.writeVarint(bodySize);
-                        message.write(data, writer, cache);
+                    this.compiledFields.push({
+                        key,
+                        calculateSize: (data, cache) => {
+                            const message = resolvedMessage ?? resolveMessage();
+                            const slot = cache.reserve();
+                            const bodySize = message.calculateSerializedSize(data, cache);
+                            cache.set(slot, bodySize);
+                            return spec[kTagLength] + SizeOf.varint32(bodySize) + bodySize;
+                        },
+                        serialize: (data, writer, cache) => {
+                            const message = resolvedMessage ?? resolveMessage();
+                            const bodySize = cache.next();
+                            writer.writeVarint(spec[kTag]);
+                            writer.writeVarint(bodySize);
+                            message.write(data, writer, cache);
+                        },
                     });
                     if (spec.optional) {
                         this.fieldDefaultValues.push([key, undefined]);
                     } else {
-                        this.fieldDefaultValues.push([key, () => {
-                            const message = ProtoMessage.of(resolveModel());
-                            return message.createDraft();
-                        }]);
+                        this.fieldDefaultValues.push([key, () => (resolvedMessage ?? resolveMessage()).createDraft()]);
                     }
-                    this.fieldDeserializers.set(spec.fieldNumber, (draft, reader) => {
-                        const message = ProtoMessage.of(resolveModel());
+                    this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
+                        const message = resolvedMessage ?? resolveMessage();
                         const item = message.createDraft();
                         const length = reader.readVarint();
                         const offset = reader.offset;
@@ -282,8 +297,14 @@ export class ProtoMessage<const T extends ProtoModel> {
             } else {
                 const scalarType = type as ScalarType;
                 const scalarSpec = spec as ProtoSpec<typeof scalarType, boolean, boolean>;
-                this.fieldSizeCalculators.set(key, compileScalarSizeCalculator(scalarType, scalarSpec));
-                this.fieldSerializers.set(key, compileScalarSerializer(scalarType, scalarSpec));
+                if (scalarType === 'string' || (spec.repeated && spec.packed && PackedVarintScalarTypes.has(scalarType))) {
+                    this.needsSizeCache = true;
+                }
+                this.compiledFields.push({
+                    key,
+                    calculateSize: compileScalarSizeCalculator(scalarType, scalarSpec),
+                    serialize: compileScalarSerializer(scalarType, scalarSpec) as CompiledSerializer,
+                });
                 if (spec.repeated) {
                     this.fieldDefaultValues.push([key, () => []]);
                 } else if (spec.optional) {
@@ -291,7 +312,7 @@ export class ProtoMessage<const T extends ProtoModel> {
                 } else {
                     this.fieldDefaultValues.push([key, ScalarTypeDefaultValue[scalarType]]);
                 }
-                this.fieldDeserializers.set(
+                this.registerFieldDeserializer(
                     spec.fieldNumber,
                     compileScalarDeserializer(
                         scalarType,
@@ -303,34 +324,41 @@ export class ProtoMessage<const T extends ProtoModel> {
         }
     }
 
-    private calculateSerializedSize(message: InferProtoModelInput<T>, cache: WeakMap<object, number>): number {
-        let size = 0;
-        for (const key in message) {
-            const value = message[key];
-            if (value === undefined) {
-                continue;
+    private registerFieldDeserializer(fieldNumber: number, deserializer: ProtoDeserializer): void {
+        if (fieldNumber >= 0 && fieldNumber <= MAX_FAST_FIELD_NUMBER) {
+            while (this.fastFieldDeserializers.length <= fieldNumber) {
+                this.fastFieldDeserializers.push(undefined);
             }
-            const calculator = this.fieldSizeCalculators.get(key)!;
-            const addSize = calculator(value, cache);
-            size += addSize;
+            this.fastFieldDeserializers[fieldNumber] = deserializer;
+        } else {
+            if (this.sparseFieldDeserializers === undefined) {
+                this.sparseFieldDeserializers = new Map();
+            }
+            this.sparseFieldDeserializers.set(fieldNumber, deserializer);
         }
-        cache.set(message, size);
+    }
+
+    private calculateSerializedSize(message: InferProtoModelInput<T>, cache: SizeCache): number {
+        let size = 0;
+        const fields = this.compiledFields;
+        for (let i = 0; i < fields.length; i++) {
+            const field = fields[i];
+            const value = message[field.key];
+            if (value !== undefined) {
+                size += field.calculateSize(value, cache);
+            }
+        }
         return size;
     }
 
-    private write(message: InferProtoModelInput<T>, writer: CodedWriter, cache: WeakMap<object, number>) {
-        for (const key in message) {
-            const value = message[key];
-            if (value === undefined) {
-                continue;
+    private write(message: InferProtoModelInput<T>, writer: CodedWriter, cache: SizeCache) {
+        const fields = this.compiledFields;
+        for (let i = 0; i < fields.length; i++) {
+            const field = fields[i];
+            const value = message[field.key];
+            if (value !== undefined) {
+                field.serialize(value, writer, cache);
             }
-            const serializer = this.fieldSerializers.get(key)!;
-            serializer(
-                // @ts-expect-error
-                value,
-                writer,
-                cache
-            );
         }
     }
 
@@ -343,19 +371,26 @@ export class ProtoMessage<const T extends ProtoModel> {
     }
 
     private read(draft: InferProtoModel<T>, reader: CodedReader, limit: number = reader.length) {
+        const fastDeserializers = this.fastFieldDeserializers;
+        const sparseDeserializers = this.sparseFieldDeserializers;
         while (reader.offset < limit) {
-            const { fieldNumber, wireType } = reader.readTag();
-            if (!this.fieldDeserializers.has(fieldNumber)) {
+            const tag = reader.readVarint();
+            const fieldNumber = tag >>> 3;
+            const wireType = tag & 0x07;
+            const deserializer =
+                fieldNumber < fastDeserializers.length
+                    ? fastDeserializers[fieldNumber]
+                    : sparseDeserializers?.get(fieldNumber);
+            if (deserializer === undefined) {
                 reader.skip(wireType);
                 continue;
             }
-            const deserializer = this.fieldDeserializers.get(fieldNumber)!;
             deserializer(draft, reader, wireType);
         }
     }
 
     encode(message: InferProtoModelInput<T>): Buffer {
-        const cache = new WeakMap<object, number>();
+        const cache = this.needsSizeCache ? new SizeCache() : (undefined as unknown as SizeCache);
         const size = this.calculateSerializedSize(message, cache);
         const writer = new CodedWriter(size);
         this.write(message, writer, cache);

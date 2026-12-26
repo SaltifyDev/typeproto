@@ -131,3 +131,46 @@ test('encodes and decodes map fields', () => {
         [false, 2],
     ]);
 });
+
+test('handles sparse field numbers, UTF-8 strings, packed sint32, lazy messages, and flat scalar messages', () => {
+    const FlatMessage = ProtoMessage.of({
+        id: ProtoField(1, 'uint32'),
+        flag: ProtoField(2, 'bool'),
+        score: ProtoField(3, 'fixed32'),
+    });
+    const flatEncoded = FlatMessage.encode({ id: 42, flag: true, score: 100 });
+    assert.deepEqual(FlatMessage.decode(flatEncoded), { id: 42, flag: true, score: 100 });
+
+    const LazyLeaf = ProtoMessage.of({
+        name: ProtoField(1, 'string'),
+    });
+    const EdgeMessage = ProtoMessage.of({
+        packedSint32: ProtoField(1, 'sint32', 'repeated'),
+        repeatedStrings: ProtoField(2, 'string', 'repeated'),
+        lazyA: ProtoField(3, () => LazyLeaf),
+        lazyB: ProtoField(4, () => LazyLeaf),
+        sparseField: ProtoField(500, 'uint32'),
+    });
+
+    const sharedLeaf = { name: '你好🚀' };
+    const input = {
+        packedSint32: [0, -1, 1, -2, 100000, -100000],
+        repeatedStrings: ['', 'hello', '中文测试', '🎉'],
+        lazyA: sharedLeaf,
+        lazyB: sharedLeaf,
+        sparseField: 999,
+        extraIgnoredField: 'should-not-crash',
+    } as any;
+
+    const encoded = EdgeMessage.encode(input);
+    const decoded = EdgeMessage.decode(encoded);
+
+    assert.deepEqual(decoded, {
+        packedSint32: [0, -1, 1, -2, 100000, -100000],
+        repeatedStrings: ['', 'hello', '中文测试', '🎉'],
+        lazyA: { name: '你好🚀' },
+        lazyB: { name: '你好🚀' },
+        sparseField: 999,
+    });
+});
+

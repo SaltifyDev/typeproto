@@ -16,6 +16,13 @@ export class CodedWriter {
         this.offset += bytes.length;
     }
 
+    writeUtf8String(value: string, byteLength: number): void {
+        if (byteLength > 0) {
+            this.buffer.write(value, this.offset, byteLength, 'utf8');
+            this.offset += byteLength;
+        }
+    }
+
     writeVarint(value: number): void {
         while (value > 0x7f) {
             this.writeRawByte((value & 0x7f) | 0x80);

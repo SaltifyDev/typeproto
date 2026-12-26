@@ -21,6 +21,16 @@ export class CodedReader {
         return bytes;
     }
 
+    readString(length: number): string {
+        if (length === 0) {
+            return '';
+        }
+        const start = this.offset;
+        const end = start + length;
+        this.offset = end;
+        return this.buffer.toString('utf8', start, end);
+    }
+
     readVarint(): number {
         let result = 0;
         let shift = 0;
@@ -71,14 +81,6 @@ export class CodedReader {
         const value = this.buffer.readDoubleLE(this.offset);
         this.offset += 8;
         return value;
-    }
-
-    readTag(): { fieldNumber: number; wireType: WireType } {
-        const tag = this.readVarint();
-        return {
-            fieldNumber: tag >>> 3,
-            wireType: tag & 0x07,
-        };
     }
 
     skip(wireType: WireType): void {
