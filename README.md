@@ -151,7 +151,12 @@ const buffers = messages.map((msg) => TestMessage.encode(msg));
 
 ## Performance
 
-`@saltify/typeproto` is **3x faster** than unoptimized `@protobuf-ts/runtime` when serializing 100000 same messages in a row, and **1.4x faster** when deserializing, according to the benchmark test.
+`@saltify/typeproto` is **~6x faster** than unoptimized `@protobuf-ts/runtime` when serializing 1,000,000 messages in a row, and **~2.5x faster** when deserializing, according to the benchmark (`test/Benchmark.ts`, Node.js 22):
+
+| Operation (1,000,000 iterations) | `@saltify/typeproto` | `@protobuf-ts/runtime` (reflection) | Speedup |
+| --- | ---: | ---: | ---: |
+| **Encode** | ~1,377 ms (~726k ops/sec) | ~8,349 ms (~120k ops/sec) | **~6.0x** |
+| **Decode** | ~1,058 ms (~945k ops/sec) | ~2,655 ms (~377k ops/sec) | **~2.5x** |
 
 The efficiency of this package comes from the fact that it "compiles" the model written in TypeScript and tends to expand all the logic ahead of use, instead of determining which part of the logic to use at runtime with tons of `if` and `switch` statements. The latter approach is the one used by `@protobuf-ts/runtime`, which is a general-purpose library that can be used in any environment, but it is not optimized for the specific use case of this project. `protobuf-ts` can also optimize the code by expanding the logic, but only when compiling proto files. This project did not use raw proto files, but instead used DSL-like code to describe the model, so it cannot benefit from the optimizations of `protobuf-ts`.
 

@@ -27,7 +27,7 @@ export namespace Converter {
     }
 
     export function zigzagEncode64(n: bigint): bigint {
-        return (n << BigInt(1)) ^ (n >> BigInt(63));
+        return (n << 1n) ^ (n >> 63n);
     }
 
     export function zigzagDecode32(n: number): number {
@@ -35,6 +35,6 @@ export namespace Converter {
     }
 
     export function zigzagDecode64(n: bigint): bigint {
-        return (n >> BigInt(1)) ^ -(n & BigInt(1));
+        return (n >> 1n) ^ -(n & 1n);
     }
 }

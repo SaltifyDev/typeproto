@@ -1,7 +1,7 @@
 import { CodedReader } from './CodedReader';
 import { CodedWriter } from './CodedWriter';
 import { Converter } from './Converter';
-import { type ProtoDeserializer, ScalarDeserializerCompiler } from './ProtoDeserializer';
+import { PackedScalarDeserializerCompiler, type ProtoDeserializer, ScalarDeserializerCompiler } from './ProtoDeserializer';
 import { type ProtoSerializer, ScalarSerializerCompiler } from './ProtoSerializer';
 import { type ProtoSizeCalculator, ScalarSizeCalculatorCompiler, SizeCache, SizeOf } from './ProtoSizeCalculator';
 import {
@@ -80,6 +80,11 @@ interface CompiledField {
     serialize: CompiledSerializer;
 }
 
+interface DynamicDefaultField {
+    key: string;
+    createDefault: () => any;
+}
+
 const PackedVarintScalarTypes = new Set<ScalarType>([
     'int32',
     'uint32',
@@ -89,7 +94,7 @@ const PackedVarintScalarTypes = new Set<ScalarType>([
     'sint64',
 ]);
 
-const MAX_FAST_FIELD_NUMBER = 128;
+const MAX_FAST_TAG = 1024;
 
 export class ProtoMessage<const T extends ProtoModel> {
     private static compiledMessages = new WeakMap<ProtoModel, ProtoMessage<ProtoModel>>();
@@ -97,9 +102,13 @@ export class ProtoMessage<const T extends ProtoModel> {
     private readonly compiledFields: CompiledField[] = [];
     private readonly needsSizeCache: boolean = false;
 
-    private readonly fieldDefaultValues: [string, any | (() => any)][] = [];
-    private readonly fastFieldDeserializers: (ProtoDeserializer | undefined)[] = [];
-    private sparseFieldDeserializers: Map<number, ProtoDeserializer> | undefined;
+    private readonly draftTemplate: Record<string, any> = {};
+    private readonly arrayDefaultKeys: string[] = [];
+    private readonly mapDefaultKeys: string[] = [];
+    private readonly dynamicDefaultFields: DynamicDefaultField[] = [];
+    private readonly hasDynamicDefaults: boolean = false;
+    private readonly fastTagDeserializers: (ProtoDeserializer | undefined)[] = [];
+    private sparseTagDeserializers: Map<number, ProtoDeserializer> | undefined;
 
     private constructor(readonly model: T) {
         for (const key in model) {
@@ -146,11 +155,15 @@ export class ProtoMessage<const T extends ProtoModel> {
                     };
                     valueDeserializer = (draft, reader) => {
                         const message = resolvedValueMessage ?? resolveValueMessage();
-                        const item = message.createDraft();
+                        let item = draft.value;
+                        if (item === undefined) {
+                            item = message.createDraft();
+                            draft.value = item;
+                        }
                         const length = reader.readVarint();
-                        const offset = reader.offset;
-                        message.read(item, reader, offset + length);
-                        draft.value = item;
+                        if (length > 0) {
+                            message.read(item, reader, reader.offset + length);
+                        }
                     };
                     createValueDefault = () => (resolvedValueMessage ?? resolveValueMessage()).createDraft();
                 } else {
@@ -186,36 +199,40 @@ export class ProtoMessage<const T extends ProtoModel> {
                         }
                     },
                 });
-                if (spec.optional) {
-                    this.fieldDefaultValues.push([key, undefined]);
-                } else {
-                    this.fieldDefaultValues.push([key, () => new Map()]);
+                this.draftTemplate[key] = undefined;
+                if (!spec.optional) {
+                    this.mapDefaultKeys.push(key);
                 }
-                this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
+                const defaultKey = ScalarTypeDefaultValue[keyType];
+                const keyTag = keySpec[kTag];
+                const valueTag = valueSpec[kTag];
+                this.registerTagDeserializer(spec[kTag], (draft, reader) => {
                     const length = reader.readVarint();
                     const endOffset = reader.offset + length;
-                    const entryDraft = {
-                        key: ScalarTypeDefaultValue[keyType],
-                        value: createValueDefault(),
+                    const entryDraft: { key: any; value: any } = {
+                        key: defaultKey,
+                        value: undefined,
                     };
+                    let hasValue = false;
 
                     while (reader.offset < endOffset) {
                         const tag = reader.readVarint();
-                        const fieldNumber = tag >>> 3;
-                        const wireType = tag & 0x07;
-                        if (fieldNumber === 1) {
-                            keyDeserializer(entryDraft, reader, wireType);
-                        } else if (fieldNumber === 2) {
-                            valueDeserializer(entryDraft, reader, wireType);
+                        if (tag === keyTag) {
+                            keyDeserializer(entryDraft, reader);
+                        } else if (tag === valueTag) {
+                            valueDeserializer(entryDraft, reader);
+                            hasValue = true;
                         } else {
-                            reader.skip(wireType);
+                            reader.skip(tag & 0x07);
                         }
                     }
 
-                    if (draft[key] === undefined) {
-                        draft[key] = new Map();
+                    let map = draft[key];
+                    if (map === undefined) {
+                        map = new Map();
+                        draft[key] = map;
                     }
-                    draft[key].set(entryDraft.key, entryDraft.value);
+                    map.set(entryDraft.key, hasValue ? entryDraft.value : createValueDefault());
                 });
             } else if (isMessageFieldType(type)) {
                 this.needsSizeCache = true;
@@ -253,13 +270,15 @@ export class ProtoMessage<const T extends ProtoModel> {
                             }
                         },
                     });
-                    this.fieldDefaultValues.push([key, () => []]);
-                    this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
+                    this.draftTemplate[key] = undefined;
+                    this.arrayDefaultKeys.push(key);
+                    this.registerTagDeserializer(spec[kTag], (draft, reader) => {
                         const message = resolvedMessage ?? resolveMessage();
                         const item = message.createDraft();
                         const length = reader.readVarint();
-                        const offset = reader.offset;
-                        message.read(item, reader, offset + length);
+                        if (length > 0) {
+                            message.read(item, reader, reader.offset + length);
+                        }
                         draft[key].push(item);
                     });
                 } else {
@@ -280,19 +299,30 @@ export class ProtoMessage<const T extends ProtoModel> {
                             message.write(data, writer, cache);
                         },
                     });
+                    this.draftTemplate[key] = undefined;
                     if (spec.optional) {
-                        this.fieldDefaultValues.push([key, undefined]);
+                        this.registerTagDeserializer(spec[kTag], (draft, reader) => {
+                            const message = resolvedMessage ?? resolveMessage();
+                            let item = draft[key];
+                            if (item === undefined) {
+                                item = message.createDraft();
+                                draft[key] = item;
+                            }
+                            const length = reader.readVarint();
+                            if (length > 0) {
+                                message.read(item, reader, reader.offset + length);
+                            }
+                        });
                     } else {
-                        this.fieldDefaultValues.push([key, () => (resolvedMessage ?? resolveMessage()).createDraft()]);
+                        this.dynamicDefaultFields.push({ key, createDefault: () => (resolvedMessage ?? resolveMessage()).createDraft() });
+                        this.registerTagDeserializer(spec[kTag], (draft, reader) => {
+                            const message = resolvedMessage ?? resolveMessage();
+                            const length = reader.readVarint();
+                            if (length > 0) {
+                                message.read(draft[key], reader, reader.offset + length);
+                            }
+                        });
                     }
-                    this.registerFieldDeserializer(spec.fieldNumber, (draft, reader) => {
-                        const message = resolvedMessage ?? resolveMessage();
-                        const item = message.createDraft();
-                        const length = reader.readVarint();
-                        const offset = reader.offset;
-                        message.read(item, reader, offset + length);
-                        draft[key] = item;
-                    });
                 }
             } else {
                 const scalarType = type as ScalarType;
@@ -306,35 +336,46 @@ export class ProtoMessage<const T extends ProtoModel> {
                     serialize: compileScalarSerializer(scalarType, scalarSpec) as CompiledSerializer,
                 });
                 if (spec.repeated) {
-                    this.fieldDefaultValues.push([key, () => []]);
+                    this.draftTemplate[key] = undefined;
+                    this.arrayDefaultKeys.push(key);
                 } else if (spec.optional) {
-                    this.fieldDefaultValues.push([key, undefined]);
+                    this.draftTemplate[key] = undefined;
                 } else {
-                    this.fieldDefaultValues.push([key, ScalarTypeDefaultValue[scalarType]]);
+                    this.draftTemplate[key] = ScalarTypeDefaultValue[scalarType];
                 }
-                this.registerFieldDeserializer(
-                    spec.fieldNumber,
-                    compileScalarDeserializer(
-                        scalarType,
-                        key,
-                        scalarSpec
-                    )
+                const unpackedTag = Converter.tag(spec.fieldNumber, ScalarTypeToWireType[scalarType]);
+                this.registerTagDeserializer(
+                    unpackedTag,
+                    compileScalarDeserializer(scalarType, key, scalarSpec)
                 );
+                if (spec.repeated) {
+                    const packedCompiler = PackedScalarDeserializerCompiler[scalarType];
+                    if (packedCompiler !== undefined) {
+                        this.registerTagDeserializer(
+                            Converter.tag(spec.fieldNumber, WireType.LengthDelimited),
+                            packedCompiler(key)
+                        );
+                    }
+                }
             }
         }
+        this.hasDynamicDefaults =
+            this.arrayDefaultKeys.length > 0 ||
+            this.mapDefaultKeys.length > 0 ||
+            this.dynamicDefaultFields.length > 0;
     }
 
-    private registerFieldDeserializer(fieldNumber: number, deserializer: ProtoDeserializer): void {
-        if (fieldNumber >= 0 && fieldNumber <= MAX_FAST_FIELD_NUMBER) {
-            while (this.fastFieldDeserializers.length <= fieldNumber) {
-                this.fastFieldDeserializers.push(undefined);
+    private registerTagDeserializer(tag: number, deserializer: ProtoDeserializer): void {
+        if (tag >= 0 && tag <= MAX_FAST_TAG) {
+            while (this.fastTagDeserializers.length <= tag) {
+                this.fastTagDeserializers.push(undefined);
             }
-            this.fastFieldDeserializers[fieldNumber] = deserializer;
+            this.fastTagDeserializers[tag] = deserializer;
         } else {
-            if (this.sparseFieldDeserializers === undefined) {
-                this.sparseFieldDeserializers = new Map();
+            if (this.sparseTagDeserializers === undefined) {
+                this.sparseTagDeserializers = new Map();
             }
-            this.sparseFieldDeserializers.set(fieldNumber, deserializer);
+            this.sparseTagDeserializers.set(tag, deserializer);
         }
     }
 
@@ -363,29 +404,46 @@ export class ProtoMessage<const T extends ProtoModel> {
     }
 
     private createDraft(): InferProtoModel<T> {
-        const draft: any = {};
-        for (const [key, valueOrSupplier] of this.fieldDefaultValues) {
-            draft[key] = typeof valueOrSupplier === 'function' ? valueOrSupplier() : valueOrSupplier;
+        const draft: any = { ...this.draftTemplate };
+        if (this.hasDynamicDefaults) {
+            this.initDynamicDefaults(draft);
         }
         return draft;
     }
 
-    private read(draft: InferProtoModel<T>, reader: CodedReader, limit: number = reader.length) {
-        const fastDeserializers = this.fastFieldDeserializers;
-        const sparseDeserializers = this.sparseFieldDeserializers;
+    private initDynamicDefaults(draft: any): void {
+        const arrayKeys = this.arrayDefaultKeys;
+        for (let i = 0; i < arrayKeys.length; i++) {
+            draft[arrayKeys[i]] = [];
+        }
+        const mapKeys = this.mapDefaultKeys;
+        for (let i = 0; i < mapKeys.length; i++) {
+            draft[mapKeys[i]] = new Map();
+        }
+        const dynamicFields = this.dynamicDefaultFields;
+        for (let i = 0; i < dynamicFields.length; i++) {
+            const field = dynamicFields[i];
+            draft[field.key] = field.createDefault();
+        }
+    }
+
+    private read(draft: InferProtoModel<T>, reader: CodedReader, limit: number) {
+        const fastDeserializers = this.fastTagDeserializers;
+        const fastLen = fastDeserializers.length;
+        const sparseDeserializers = this.sparseTagDeserializers;
         while (reader.offset < limit) {
             const tag = reader.readVarint();
-            const fieldNumber = tag >>> 3;
-            const wireType = tag & 0x07;
             const deserializer =
-                fieldNumber < fastDeserializers.length
-                    ? fastDeserializers[fieldNumber]
-                    : sparseDeserializers?.get(fieldNumber);
+                tag < fastLen
+                    ? fastDeserializers[tag]
+                    : sparseDeserializers !== undefined
+                        ? sparseDeserializers.get(tag)
+                        : undefined;
             if (deserializer === undefined) {
-                reader.skip(wireType);
+                reader.skip(tag & 0x07);
                 continue;
             }
-            deserializer(draft, reader, wireType);
+            deserializer(draft, reader);
         }
     }
 
@@ -398,9 +456,11 @@ export class ProtoMessage<const T extends ProtoModel> {
     }
 
     decode(buffer: Buffer): InferProtoModel<T> {
-        const reader = new CodedReader(buffer);
         const draft = this.createDraft();
-        this.read(draft, reader);
+        if (buffer.length > 0) {
+            const reader = new CodedReader(buffer);
+            this.read(draft, reader, reader.length);
+        }
         return draft;
     }
 

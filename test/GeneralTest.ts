@@ -174,3 +174,74 @@ test('handles sparse field numbers, UTF-8 strings, packed sint32, lazy messages,
     });
 });
 
+test('decodes 64-bit varints, sfixed, packed/unpacked scalars, nested merges, map defaults, and unknown fields', () => {
+    const AllTypes = ProtoMessage.of({
+        i32: ProtoField(1, 'int32', 'repeated'),
+        u64: ProtoField(2, 'uint64'),
+        i64: ProtoField(3, 'int64'),
+        s64: ProtoField(4, 'sint64', 'repeated'),
+        f32: ProtoField(5, 'fixed32', 'repeated'),
+        sf32: ProtoField(6, 'sfixed32', 'repeated'),
+        f64: ProtoField(7, 'fixed64'),
+        sf64: ProtoField(8, 'sfixed64'),
+        bools: ProtoField(9, 'bool', 'repeated'),
+        optNested: ProtoField(10, {
+            a: ProtoField(1, 'uint32'),
+            b: ProtoField(2, 'string'),
+        }, 'optional'),
+        reqNested: ProtoField(11, {
+            a: ProtoField(1, 'uint32'),
+            b: ProtoField(2, 'string'),
+        }),
+    });
+
+    const payload = {
+        i32: [0, 1, -1, 127, 128, 16384, -2147483648, 2147483647],
+        u64: 0xffffffffffffffffn,
+        i64: -9223372036854775808n,
+        s64: [0n, -1n, 1n, -1000000000000n, 1000000000000n],
+        f32: [0, 1, 0xffffffff],
+        sf32: [0, -1, -2147483648, 2147483647],
+        f64: 0x123456789abcdef0n,
+        sf64: -1234567890123456789n,
+        bools: [true, false, true],
+        optNested: { a: 7, b: 'ok' },
+        reqNested: { a: 10, b: 'hi' },
+    };
+
+    const encoded = AllTypes.encode(payload);
+    assert.deepEqual(AllTypes.decode(encoded), payload);
+
+    // Non-optional nested message merges when appearing multiple times on the wire
+    const part1 = AllTypes.encode({ reqNested: { a: 11 } });
+    const part2 = AllTypes.encode({ reqNested: { b: 'merged' } });
+    const merged = AllTypes.decode(Buffer.concat([part1, part2]));
+    assert.deepEqual(merged.reqNested, { a: 11, b: 'merged' });
+    assert.equal(merged.optNested, undefined);
+
+    // Unknown fields (varint, fixed64, length-delimited, fixed32) are skipped cleanly
+    const unknownFields = Buffer.from([
+        0xa0, 0x01, 0x80, 0x80, 0x01, // field 20 varint (multi-byte tag + value)
+        0xa9, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, // field 21 fixed64
+        0xb2, 0x01, 3, 0x61, 0x62, 0x63, // field 22 length-delimited
+        0xbd, 0x01, 1, 2, 3, 4, // field 23 fixed32
+    ]);
+    const withUnknown = AllTypes.decode(Buffer.concat([unknownFields, AllTypes.encode({ u64: 42n })]));
+    assert.equal(withUnknown.u64, 42n);
+
+    // Standard 10-byte sign-extended negative int32 (-1) decodes to -1
+    const TenByteInt32 = ProtoMessage.of({ v: ProtoField(1, 'int32') });
+    const negOne10Byte = Buffer.from([0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+    assert.equal(TenByteInt32.decode(negOne10Byte).v, -1);
+
+    // Map entry omitting value field falls back to default nested message
+    const entryWithoutValue = Buffer.from([
+        0x12, // field 2 (userToValue), wire type 2
+        0x05, // entry length = 5
+        0x0a, 0x03, 0x6b, 0x65, 0x79, // field 1 (key) = "key"
+    ]);
+    const mapDecoded = MapMessage.decode(entryWithoutValue);
+    assert.deepEqual(mapDecoded.userToValue.get('key'), { count: 0, label: undefined });
+});
+
+
